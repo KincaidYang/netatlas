@@ -1,5 +1,5 @@
-import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 /**
  * The platform's own ledger, in a real `workerd`.
@@ -29,6 +29,8 @@ const budget = (name: string) => env.BUDGET.get(env.BUDGET.idFromName(name));
 
 const get = async <T>(name: string, path: string): Promise<T> =>
   (await budget(name).fetch(`https://budget${path}`)).json<T>();
+
+afterEach(() => vi.useRealTimers());
 
 describe("DailyBudget", () => {
   it("reserves against the daily limit and reports what is left", async () => {
@@ -92,7 +94,7 @@ describe("DailyBudget", () => {
 
   it("hands one claim to one caller, so a duplicate waits instead of creating", async () => {
     // The second caller is told to wait, not refused: `pending` is what sends
-    // it to `dedupePeek` for the id the first one is about to publish. My first
+    // it back to ask again for the id the first one is about to publish. My first
     // version of this test asserted `claimed: false` and failed — the shape was
     // mine to get wrong, not the code's.
     const who = crypto.randomUUID();
@@ -112,5 +114,70 @@ describe("DailyBudget", () => {
     // A later caller asking the same question gets the answer, not a new run.
     const again = await get<{ measurementId?: number }>(who, "/dedupe?key=shared");
     expect(again.measurementId).toBe(777);
+  });
+
+  it("does not refund yesterday's reservation out of today's ledger", async () => {
+    // Runs inside the object so the fake clock is the one it reads.
+    const stub = budget(crypto.randomUUID());
+    await runInDurableObject(stub, async (object) => {
+      const call = async <T>(path: string): Promise<T> =>
+        (await object.fetch!(new Request(`https://budget${path}`))).json<T>();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-01-01T23:59:59Z"));
+      const late = await call<Reserve>("/reserve?credits=300");
+      vi.setSystemTime(new Date("2026-01-02T00:00:01Z"));
+      await call("/reserve?credits=500"); // somebody else, on the new day
+      await call(`/release?credits=300&ticket=${late.ticket}`);
+      const after = await call<State>("/state");
+      expect(after.spent).toBe(500);
+      // The slot still goes back, whatever day it was taken on.
+      expect(after.inflight).toBe(1);
+    });
+  });
+
+  it("refunds a reservation once, however often it is released", async () => {
+    const who = crypto.randomUUID();
+    const mine = await get<Reserve>(who, "/reserve?credits=300");
+    await get(who, "/reserve?credits=500");
+    await get(who, `/release?credits=300&ticket=${mine.ticket}`);
+    await get(who, `/release?credits=300&ticket=${mine.ticket}`);
+    expect((await get<State>(who, "/state")).spent).toBe(500);
+  });
+
+  it("clears expired de-duplication records and keeps the live ones", async () => {
+    const who = crypto.randomUUID();
+    const stub = budget(who);
+    const old = Date.now() - 60 * 60 * 1000;
+    await runInDurableObject(stub, async (_object, state) => {
+      // Past 128 entries, the most one storage delete will take.
+      for (let i = 0; i < 200; i++) await state.storage.put(`done:old${i}`, { id: i + 1, at: old });
+      await state.storage.put("claim:abandoned", old);
+    });
+    await get(who, "/reserve?credits=30");
+    await get(who, "/dedupe?key=fresh"); // arms the sweep
+    await get(who, "/created?id=777&key=fresh");
+    await get(who, "/dedupe?key=running");
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, async (_object, state) => {
+      const keys = [...(await state.storage.list()).keys()];
+      expect(keys.filter((k) => /^(done|claim):/.test(k)).sort()).toEqual(["claim:running", "done:fresh"]);
+      expect(keys).toContain("ledger");
+      // Something is left to expire, so it comes back for it.
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
+  });
+
+  it("stops sweeping once nothing is left", async () => {
+    const stub = budget(crypto.randomUUID());
+    await runInDurableObject(stub, async (_object, state) => {
+      await state.storage.put("done:old", { id: 1, at: 0 });
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+    await runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, async (_object, state) => {
+      expect((await state.storage.list({ prefix: "done:" })).size).toBe(0);
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
   });
 });

@@ -592,7 +592,7 @@ function load(id) {
       lastResponded = report.totalResponded;
 
       const done =
-        report.status === "Stopped" ||
+        isFinished(report) ||
         report.totalResponded >= report.totalRequested ||
         Date.now() - state.startedAt > POLL_LIMIT_MS;
       // Set before rendering: the header says whether we are still waiting.
@@ -606,6 +606,21 @@ function load(id) {
   };
   tick();
 }
+
+/**
+ * The server decides (`isFinished` in src/atlas.ts). The name check covers only
+ * results the edge cached for a day before `finished` existed, and those were
+ * cached because they were Stopped.
+ */
+const isFinished = (report) => report.finished ?? report.status === "Stopped";
+
+/** Endings that are not simply "it ran": each explains why results are missing. */
+const ENDINGS = {
+  "Forced to Stop": "测量被强制停止",
+  "No suitable probes": "Atlas 没有找到合适的探针",
+  Failed: "测量失败",
+  "Scheduling denied": "Atlas 拒绝调度这次测量",
+};
 
 function stopPolling() {
   if (state.timer) clearTimeout(state.timer);
@@ -628,8 +643,8 @@ function render(report, id) {
     ? " · 等待中"
     : !partial
       ? ""
-      : report.status === "Stopped"
-        ? " · 测量已结束"
+      : isFinished(report)
+        ? ` · ${ENDINGS[report.status] ?? "测量已结束"}`
         : " · 已停止刷新";
   // Each probe resolves the target itself, so the addresses they actually
   // reached are part of the answer: one everywhere means anycast or a single

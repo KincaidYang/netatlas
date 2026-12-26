@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { aggregate } from "../aggregate";
-import { AtlasClient, noMeasurementCreated } from "../atlas";
+import { AtlasClient, isFinished, noMeasurementCreated } from "../atlas";
 import { buildDescription } from "../describe";
 import {
   QUOTA,
@@ -235,7 +235,7 @@ probe.post("/probe/sync", async (c) => {
   const client = new AtlasClient(c.env.ATLAS_API_KEY);
   await poll(client, created.measurementId, Math.min(Number(c.req.query("timeout")) || 20000, 25000));
   const summary = await report(client, created.measurementId);
-  if (summary.status === "Stopped") await settleMeasurement(c.env, created.measurementId);
+  if (summary.finished) await settleMeasurement(c.env, created.measurementId);
   return c.json({
     ...summary,
     unavailable: created.unavailable ?? [],
@@ -259,7 +259,7 @@ probe.get("/m/:id", async (c) => {
   if (hit) return hit;
 
   const body = await report(new AtlasClient(c.env.ATLAS_API_KEY), id);
-  const settled = body.status === "Stopped";
+  const settled = body.finished;
   // Loading results is the only reliable signal that a measurement finished,
   // so this is where its in-flight slot goes back to the pool.
   if (settled) c.executionCtx.waitUntil(settleMeasurement(c.env, id));
@@ -323,6 +323,7 @@ export async function report(client: AtlasClient, id: number) {
     // Which record was asked for; a shared dns link is meaningless without it.
     queryType: meta.query_type,
     status: meta.status?.name ?? "unknown",
+    finished: isFinished(meta.status),
     totalRequested: Object.values(requested).reduce((a, b) => a + b, 0),
     totalResponded: results.length,
     groups: groups.map((g) => ({ ...g, label: labelFor(g.key) })),
@@ -336,7 +337,7 @@ async function poll(client: AtlasClient, id: number, timeoutMs: number): Promise
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const meta = await client.getMeasurement(id);
-    if ((meta.status?.id ?? 0) >= 4) return; // 4 = Stopped
+    if (isFinished(meta.status)) return;
     await sleep(Math.min(2500, Math.max(0, deadline - Date.now())));
   }
 }

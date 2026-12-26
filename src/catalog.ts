@@ -1,3 +1,4 @@
+import { cleanHolder } from "./holder-name";
 import {
   CATALOG_GENERATED_AT,
   COUNTRY_NAMES,
@@ -390,20 +391,6 @@ async function resolveNames(counts: Counts, names: Record<string, string>): Prom
       }
     }),
   );
-}
-
-/** Mirrors scripts/build-nodes.mjs so runtime-discovered names read the same. */
-function cleanHolder(raw: string): string {
-  let name = raw.split(",")[0].trim().replace(/^AS\d+\s*[-–]?\s*/i, "");
-  const dash = name.indexOf(" - ");
-  if (dash > 0) {
-    const tail = name.slice(dash + 3).trim();
-    name = tail.length >= 5 && !/^No\.|^\d/.test(tail) ? tail : name.slice(0, dash);
-  }
-  name = name.replace(/^(AS[N]?-[A-Z0-9-]+|[A-Z0-9]{4,}-[A-Z0-9-]+)\s+(?=[A-Za-z])/, "");
-  name = name.replace(/\b(\w+)(\s+\1\b)+/gi, "$1");
-  name = name.replace(/\s+(Ltd|Limited|Inc|LLC|S\.A\.|SA|GmbH|B\.V\.|BV|Co\.?|Corp\.?|Company|PLC|AG|AB|SAS|SRL|Pty|Pte)\.?$/gi, "").trim();
-  return name.length > 26 ? `${name.slice(0, 25).trimEnd()}…` : name;
 }
 
 const seedById = new Map(SEED_NODES.map((n) => [n.id, n]));

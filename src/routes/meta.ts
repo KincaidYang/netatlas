@@ -89,15 +89,28 @@ meta.get("/types", (c) =>
  * Valid targets for http measurements. RIPE only allows anchors, and the
  * anchor list is full of decommissioned entries — offering one of those gets
  * "This target cannot be resolved" back from Atlas.
+ *
+ * Cached for an hour: it is four Atlas requests now that it reads every page,
+ * and anchors come and go over weeks.
  */
 meta.get("/anchors", async (c) => {
-  const anchors = await new AtlasClient(c.env.ATLAS_API_KEY).getAnchors();
+  const cache = caches.default;
   const af6 = c.req.query("af") === "6";
+  const cacheKey = new Request(new URL(`/api/v1/anchors?af=${af6 ? 6 : 4}`, c.req.url).toString());
+  const hit = await cache.match(cacheKey);
+  if (hit) return hit;
+
+  const anchors = await new AtlasClient(c.env.ATLAS_API_KEY).getAnchors();
   const usable = anchors
     .filter((a) => (af6 ? a.ip_v6 : a.ip_v4))
     .map((a) => ({ fqdn: a.fqdn, city: a.city ?? null, country: a.country ?? null }))
     .sort((a, b) => (a.country ?? "").localeCompare(b.country ?? "") || a.fqdn.localeCompare(b.fqdn));
-  return c.json({ count: usable.length, anchors: usable });
+  const res = Response.json(
+    { count: usable.length, anchors: usable },
+    { headers: { "Cache-Control": usable.length ? "public, max-age=3600" : "no-store" } },
+  );
+  if (usable.length) c.executionCtx.waitUntil(cache.put(cacheKey, res.clone()));
+  return res;
 });
 
 meta.get("/quota", async (c) => {

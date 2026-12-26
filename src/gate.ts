@@ -158,12 +158,6 @@ export async function dedupeClaim(env: Env, key: string): Promise<DedupeClaim> {
   return res.json<DedupeClaim>();
 }
 
-/** Read-only check, for waiting on whoever holds the claim. */
-export async function dedupePeek(env: Env, key: string): Promise<number | null> {
-  const res = await budget(env).fetch(`https://budget/dedupe/peek?key=${encodeURIComponent(key)}`);
-  return (await res.json<{ measurementId?: number }>()).measurementId ?? null;
-}
-
 /** Stable fingerprint of "the same question", so two callers share one answer. */
 export const dedupeKey = (
   type: string,
