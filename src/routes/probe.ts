@@ -21,6 +21,7 @@ import {
 } from "../gate";
 import { kindFor } from "../measurements";
 import { NODE_PRESETS, labelFor, nodeKeyFor, presetNodes, requestedFromProbeIds, resolveNodes } from "../nodes";
+import { participationOf, rememberSelection } from "../participation";
 import type { AtlasParticipationRequest, Env, ProbeMeta } from "../types";
 
 export const probe = new Hono<{ Bindings: Env }>();
@@ -99,7 +100,7 @@ async function claimOrReuse(env: Env, key: string): Promise<number | null> {
  *   5. reserve from the global budget     — anonymous callers only
  *   6. create, releasing the reservation if anything after step 2 says no
  */
-async function create(env: Env, caller: Caller, body: CreateBody) {
+async function create(env: Env, caller: Caller, body: CreateBody, origin: string) {
   const kind = kindFor(body.type ?? "ping");
   const params = kind.validate(body, env);
   const af = (params as { af?: 4 | 6 }).af ?? 4;
@@ -200,6 +201,7 @@ async function create(env: Env, caller: Caller, body: CreateBody) {
 
   // Names the in-flight slot after the measurement and publishes it for de-duplication.
   await markCreated(env, ticket, measurementId, key);
+  await rememberSelection(origin, measurementId, selection.probes);
   return {
     measurementId,
     type: kind.type,
@@ -212,12 +214,13 @@ async function create(env: Env, caller: Caller, body: CreateBody) {
   };
 }
 
-const shareUrl = (req: Request, id: number): string => `${new URL(req.url).origin}/m/${id}`;
+const originOf = (req: Request): string => new URL(req.url).origin;
+const shareUrl = (req: Request, id: number): string => `${originOf(req)}/m/${id}`;
 
 probe.post("/probe", async (c) => {
   const body = await c.req.json<CreateBody>().catch(() => ({}) as CreateBody);
   const caller = await identify(c.req.raw, c.env);
-  const created = await create(c.env, caller, body);
+  const created = await create(c.env, caller, body, originOf(c.req.raw));
   return c.json(
     {
       ...created,
@@ -231,10 +234,10 @@ probe.post("/probe", async (c) => {
 probe.post("/probe/sync", async (c) => {
   const body = await c.req.json<CreateBody>().catch(() => ({}) as CreateBody);
   const caller = await identify(c.req.raw, c.env);
-  const created = await create(c.env, caller, body);
+  const created = await create(c.env, caller, body, originOf(c.req.raw));
   const client = new AtlasClient(c.env.ATLAS_API_KEY);
   await poll(client, created.measurementId, Math.min(Number(c.req.query("timeout")) || 20000, 25000));
-  const summary = await report(client, created.measurementId);
+  const summary = await report(client, created.measurementId, originOf(c.req.raw));
   if (summary.finished) await settleMeasurement(c.env, created.measurementId);
   return c.json({
     ...summary,
@@ -258,7 +261,7 @@ probe.get("/m/:id", async (c) => {
   const hit = await cache.match(cacheKey);
   if (hit) return hit;
 
-  const body = await report(new AtlasClient(c.env.ATLAS_API_KEY), id);
+  const body = await report(new AtlasClient(c.env.ATLAS_API_KEY), id, originOf(c.req.raw));
   const settled = body.finished;
   // Loading results is the only reliable signal that a measurement finished,
   // so this is where its in-flight slot goes back to the pool.
@@ -293,10 +296,10 @@ const requestedByCountry = (prs: AtlasParticipationRequest[]): Record<string, nu
   return out;
 };
 
-export async function report(client: AtlasClient, id: number) {
+export async function report(client: AtlasClient, id: number, origin: string) {
   const [meta, participation, results] = await Promise.all([
     client.getMeasurement(id),
-    client.getParticipationRequests(id),
+    participationOf(client, id, origin),
     client.getResults(id),
   ]);
   const kind = kindFor(meta.type);

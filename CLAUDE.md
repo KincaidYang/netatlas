@@ -412,6 +412,7 @@ src/gate.ts            identity (anon vs BYOK), quota checks, QuotaError
 src/ratelimit.ts       RateLimiter DO — per-caller token buckets
 src/budget.ts          DailyBudget DO — credit ledger, in-flight cap, dedupe
 src/atlas.ts           Atlas v2 REST client (no official JS SDK exists)
+src/participation.ts   edge cache of what a measurement requested; Atlas stays the record
 src/aggregate.ts       group results by node, delegate parsing to the kind
 src/dns.ts             base64 abuf → records
 src/x509.ts            DER → certificate fields

@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AtlasClient, isFinished } from "../src/atlas";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 /** An Atlas that holds `total` anchors and serves them 500 to a page. */
 function atlasWith(total: number, failPage?: number) {
@@ -63,6 +66,55 @@ describe("retrying", () => {
     const seen = atlasAnswering(bad, 200);
     await expect(new AtlasClient("k").createMeasurement({}, [])).rejects.toThrow();
     expect(seen).toEqual(["POST"]);
+  });
+});
+
+describe("a read that hangs", () => {
+  /** Hangs until aborted for the first `stuck` calls, then answers. */
+  function atlasHanging(stuck: number) {
+    const calls = { n: 0 };
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      if (++calls.n > stuck) return Promise.resolve(Response.json({ id: 7 }));
+      return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal!.reason)));
+    });
+    return calls;
+  }
+
+  it("is abandoned after four seconds and asked again", async () => {
+    const calls = atlasHanging(1);
+    const got = new AtlasClient().getMeasurement(7);
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(calls.n).toBe(1);
+    await vi.advanceTimersByTimeAsync(1 + 250);
+    expect((await got).id).toBe(7);
+    expect(calls.n).toBe(2);
+  });
+
+  it("ends in a 504 inside 21 seconds when every attempt hangs", async () => {
+    const calls = atlasHanging(99);
+    const failed = new AtlasClient().getMeasurement(7).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(21_000);
+    const err = await failed;
+    expect(err.status).toBe(504);
+    expect(err.message).toContain("timed out");
+    expect(calls.n).toBe(3);
+  });
+
+  it("does not cut off a slow download that has started", async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | null | undefined;
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      signal = init.signal;
+      const body = new ReadableStream({
+        start: (c) => void setTimeout(() => (c.enqueue(new TextEncoder().encode('{"id":7}')), c.close()), 30_000),
+      });
+      return new Response(body);
+    });
+    const got = new AtlasClient().getMeasurement(7);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await got).id).toBe(7);
+    expect(signal?.aborted).toBe(false);
   });
 });
 
