@@ -27,6 +27,45 @@ describe("getAnchors", () => {
   });
 });
 
+describe("retrying", () => {
+  /** Answers with each status in turn, then keeps repeating the last one. */
+  function atlasAnswering(...statuses: Array<number | "network">) {
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+      const s = statuses[Math.min(seen.length, statuses.length - 1)];
+      seen.push(init?.method ?? "GET");
+      if (s === "network") throw new TypeError("fetch failed");
+      return Response.json({ id: 7, results: [], measurements: [7] }, { status: s });
+    });
+    return seen;
+  }
+
+  it.each([[500], [503], ["network" as const]])("reads again after %s", async (bad) => {
+    const seen = atlasAnswering(bad, 200);
+    expect((await new AtlasClient().getMeasurement(7)).id).toBe(7);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("gives up after two retries and says what failed", async () => {
+    const seen = atlasAnswering(500);
+    await expect(new AtlasClient().getMeasurement(7)).rejects.toThrow(/failed \(500\)/);
+    expect(seen).toHaveLength(3);
+  });
+
+  it.each([400, 404, 429])("takes %i as the answer", async (status) => {
+    const seen = atlasAnswering(status, 200);
+    await expect(new AtlasClient().getMeasurement(7)).rejects.toThrow();
+    expect(seen).toHaveLength(1);
+  });
+
+  // The one that costs money: a create that failed may still have happened.
+  it.each([[500], ["network" as const]])("never sends a create twice after %s", async (bad) => {
+    const seen = atlasAnswering(bad, 200);
+    await expect(new AtlasClient("k").createMeasurement({}, [])).rejects.toThrow();
+    expect(seen).toEqual(["POST"]);
+  });
+});
+
 describe("isFinished", () => {
   // Names and ids as the live API returned them on 2026-12-26.
   it.each([

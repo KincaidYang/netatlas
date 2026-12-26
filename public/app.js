@@ -16,6 +16,8 @@ const POLL_MS = 3000;
 /** Ceiling once results stop arriving; see load(). */
 const POLL_MAX_MS = 20000;
 const POLL_LIMIT_MS = 5 * 60 * 1000;
+/** Polls that may fail in a row before the page gives up. */
+const POLL_MAX_FAILURES = 3;
 
 /** Types whose story is "how long did it take"; the rest are "what came back". */
 const LATENCY_TYPES = new Set(["ping", "traceroute", "http", "ntp"]);
@@ -60,6 +62,8 @@ const state = {
   selected: new Set(),
   showingAll: false,
   timer: null,
+  /** Identity of the current polling loop; a response from an older one is dropped. */
+  run: null,
   startedAt: 0,
 };
 
@@ -577,17 +581,25 @@ async function submit(event) {
  * So the interval stays at 3s while results are still arriving and grows to
  * 20s once the count stops moving. Atlas flips a one-off to Stopped a few
  * minutes in, which is what actually ends the loop.
+ *
+ * One failed poll does not end it. Atlas has bad moments, and giving up on the
+ * first replaced results already on screen with an error the next poll would
+ * have cleared. A 4xx is different: asking again gets the same answer.
  */
 function load(id) {
   stopPolling();
+  const run = (state.run = {});
   state.startedAt = Date.now();
   state.polling = true;
   let delay = POLL_MS;
   let lastResponded = -1;
+  let failures = 0;
 
   const tick = async () => {
     try {
       const report = await api(`/m/${id}`);
+      if (state.run !== run) return;
+      failures = 0;
       delay = report.totalResponded === lastResponded ? Math.min(delay * 1.6, POLL_MAX_MS) : POLL_MS;
       lastResponded = report.totalResponded;
 
@@ -600,6 +612,13 @@ function load(id) {
       render(report, id);
       if (!done) state.timer = setTimeout(tick, delay);
     } catch (err) {
+      if (state.run !== run) return;
+      // No status means the request never got an answer at all.
+      const transient = err.status === undefined || err.status >= 500;
+      if (transient && ++failures < POLL_MAX_FAILURES) {
+        state.timer = setTimeout(tick, delay);
+        return;
+      }
       stopPolling();
       showError(err);
     }
@@ -625,6 +644,7 @@ const ENDINGS = {
 function stopPolling() {
   if (state.timer) clearTimeout(state.timer);
   state.timer = null;
+  state.run = null;
   state.polling = false;
 }
 

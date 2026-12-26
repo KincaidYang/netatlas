@@ -71,8 +71,17 @@ const hops = (n) =>
  * tick is a real re-render — the thing under test. A fixture that returned a
  * finished measurement would render once and prove nothing.
  */
-const counters = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
+const counters = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0 };
+const answered = (id) => ({
+  measurementId: id, type: "ping", target: "example.com", status: "Stopped", finished: true,
+  totalRequested: 1, totalResponded: 0,
+  groups: [{ key: "cn-4134", label: "中国 · 电信", requested: 1, responded: 0, summary: {}, probes: [] }],
+});
 const stub = {
+  // Two bad polls and then an answer; never an answer; no such measurement.
+  7: () => (++counters[7] <= 2 ? { httpStatus: 502, error: "atlas 502" } : answered(7)),
+  8: () => (counters[8]++, { httpStatus: 502, error: "atlas 502" }),
+  9: () => (counters[9]++, { httpStatus: 404, error: "not found" }),
   // Ended without answers, and not by stopping.
   6: () => {
     counters[6]++;
@@ -193,7 +202,7 @@ const stub = {
 async function stubRoutes(page) {
   await page.route("**/api/v1/**", (route) => {
     const u = route.request().url();
-    const json = (b) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(b) });
+    const json = (b) => route.fulfill({ status: b.httpStatus ?? 200, contentType: "application/json", body: JSON.stringify(b) });
     for (const id of Object.keys(stub)) if (u.includes(`/m/${id}`)) return json(stub[id]());
     if (u.includes("/types")) {
       return json([
@@ -382,6 +391,34 @@ async function stopsOnFailure(browser, base) {
   });
 }
 
+/** A passing failure is ridden out; a lasting one, or a 4xx, is reported. */
+async function toleratesFailedPolls(browser, base) {
+  const run = async (id, name, selector, want, requests) => {
+    const page = await browser.newPage();
+    await stubRoutes(page);
+    await page.goto(`${base}/?m=${id}`);
+    const el = page.locator(`#out ${selector}`);
+    let text = "(没有出现)";
+    try {
+      await el.waitFor({ timeout: 15000 });
+      text = (await el.innerText()).trim();
+    } catch { /* reported below */ }
+    await page.waitForTimeout(4000); // long enough for one poll too many
+    await page.close();
+    results.push({
+      name, simple: true,
+      ok: text.includes(want) && counters[id] === requests,
+      detail: `请求 ${counters[id]} 次 · ${text}`,
+    });
+  };
+  // Separate pages and separate counters, so they can wait at the same time.
+  await Promise.all([
+    run(7, "连续两次 502 后恢复", ".fill", "测量已结束", 3),
+    run(8, "一直 502 则三次后停下", ".notice", "atlas 502", 3),
+    run(9, "404 立即停下", ".notice", "not found", 1),
+  ]);
+}
+
 /**
  * One disclosure the reader opened must reopen exactly one.
  *
@@ -499,6 +536,7 @@ if (live) {
   await reopensExactlyOne(browser, base);
   await restoresCompetingSets(browser, base);
   await stopsOnFailure(browser, base);
+  await toleratesFailedPolls(browser, base);
 }
 
 await browser.close();
