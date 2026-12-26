@@ -10,6 +10,9 @@ import type {
 
 const ATLAS_BASE = "https://atlas.ripe.net/api/v2";
 
+/** Waits before each retry of a failed read; the length is the retry count. */
+const READ_RETRY_MS = [250, 750];
+
 /** One entry of the Atlas `probes[]` selection array. */
 export interface ProbeSelectionGroup {
   type: "country" | "asn" | "area" | "prefix" | "probes" | "msm";
@@ -78,8 +81,34 @@ export class AtlasClient {
     return h;
   }
 
+  /**
+   * A GET, retried when Atlas fails rather than refuses.
+   *
+   * Atlas answers the odd read with a 500 that succeeds a moment later — one in
+   * nine on `participation-requests` the day this was added — and a result page
+   * makes several reads, any one of which used to sink it. A 4xx is an answer
+   * and comes straight back.
+   *
+   * Reads only. `createMeasurement` has its own `fetch` and must never come
+   * through here: a create that failed with a 5xx may still have happened, and
+   * sending it again could buy the measurement twice.
+   */
+  private async read(path: string): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      const last = attempt >= READ_RETRY_MS.length;
+      try {
+        const res = await fetch(`${ATLAS_BASE}${path}`, { headers: this.headers() });
+        if (res.status < 500 || last) return res;
+        await res.body?.cancel();
+      } catch (err) {
+        if (last) throw err;
+      }
+      await new Promise<void>((r) => setTimeout(r, READ_RETRY_MS[attempt]));
+    }
+  }
+
   private async get<T>(path: string, fallback?: T): Promise<T> {
-    const res = await fetch(`${ATLAS_BASE}${path}`, { headers: this.headers() });
+    const res = await this.read(path);
     if (res.status === 404 && fallback !== undefined) return fallback;
     if (!res.ok) {
       throw new HTTPException(res.status === 404 ? 404 : 502, {
