@@ -1,4 +1,4 @@
-import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
 /**
@@ -16,8 +16,12 @@ import { defineConfig } from "vitest/config";
  * pure one worth running constantly.
  *
  * The pool is a plugin, not `defineWorkersConfig` — that helper and the
- * `/config` entry point are gone as of `@cloudflare/vitest-pool-workers@0.22`,
- * which is the version that supports Vitest 4.
+ * `/config` entry point are gone. The package is `@cloudflare/vitest-plugin`,
+ * the renamed `@cloudflare/vitest-pool-workers`, which no longer gets updates.
+ *
+ * Vitest 5 makes this print `"node:inspector" ... is not available`. That is
+ * Vitest's own optional import, not ours; do not turn on `nodejs_compat` to
+ * quiet it, because the Worker deliberately ships without that flag.
  */
 export default defineConfig({
   plugins: [

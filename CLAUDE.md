@@ -165,8 +165,9 @@ against `status=1`, then emits one `{type:"probes"}` group per node.
   `scripts/build-nodes.mjs` both import. Node runs the `.ts` from the `.mjs`
   directly (native type stripping — no loader, no build step), so keep that
   module erasable-syntax-only: no `enum`, no `namespace`, no parameter
-  properties. Stripping is unflagged only from **Node 22.18**, which
-  `package.json` now declares in `engines`: on Node 20 both `nodes:refresh`
+  properties. Stripping is unflagged only from **Node 22.18**
+  (`package.json` declares 22.19 in `engines`, which is what wrangler needs):
+  on Node 20 both `nodes:refresh`
   and `cities:refresh` die with `ERR_UNKNOWN_FILE_EXTENSION`, and the import
   fails before any code in the script can explain why.
 - **A batch that fails mid-pagination is retried from page one**, so probes
@@ -496,7 +497,7 @@ and `POST` for http (which can only target anchors anyway).
 - `npm run dev` — `wrangler dev` (needs `.dev.vars` with `ATLAS_API_KEY`)
 - `npm test` — vitest, pure functions only (no Workers pool, no network)
 - `npm run test:workers` — the Durable Object ledgers in a real `workerd`, via
-  `@cloudflare/vitest-pool-workers`, reading the bindings from `wrangler.jsonc`.
+  `@cloudflare/vitest-plugin`, reading the bindings from `wrangler.jsonc`.
   Local, offline, no credits. Kept out of `npm test` because it boots a runtime
 - `npm run test:e2e` — browser regression for the console, against a real
   Chromium. Stubbed by default (no Atlas key, no credits); pass a base URL and
