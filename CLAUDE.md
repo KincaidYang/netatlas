@@ -418,6 +418,7 @@ src/x509.ts            DER → certificate fields
 src/geo.ts             probe coordinates → city name
 src/geo-math.ts        the nearest-city rule — shared with build-cities.mjs
 src/probe-grouping.ts  probes → cc-asn groups — shared with build-nodes.mjs
+src/holder-name.ts     RIPEstat holder → operator name — shared with build-nodes.mjs
 src/describe.ts        the Atlas-side label (cosmetic)
 
 test/                  vitest; fixtures are real captured data, see below

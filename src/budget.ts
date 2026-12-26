@@ -19,6 +19,10 @@ interface Ledger {
 const INFLIGHT_TTL_MS = 10 * 60 * 1000;
 /** How long one caller may hold an unfinished de-duplication claim. */
 const CLAIM_TTL_MS = 20 * 1000;
+/** How often to clear expired de-duplication records while there are any. */
+const DEDUPE_SWEEP_MS = 5 * 60 * 1000;
+/** Durable Object storage deletes at most 128 keys per call. */
+const DELETE_BATCH = 128;
 
 interface Reconciliation {
   /** Atlas's own `past_day_credits_spent`, the authority. */
@@ -104,17 +108,15 @@ export class DailyBudget implements DurableObject {
         return Response.json(await this.snapshot());
       case "/dedupe":
         return Response.json(await this.claim(url.searchParams.get("key") ?? ""));
-      case "/dedupe/peek":
-        return Response.json(await this.peek(url.searchParams.get("key") ?? ""));
       default:
         return new Response("not found", { status: 404 });
     }
   }
 
-  private async ledger(): Promise<Ledger> {
-    const today = dayKey();
+  private async ledger(now = Date.now()): Promise<Ledger> {
+    const today = dayKey(now);
     const stored = await this.state.storage.get<Ledger>("ledger");
-    const cutoff = Date.now() - INFLIGHT_TTL_MS;
+    const cutoff = now - INFLIGHT_TTL_MS;
     // Slots are released explicitly when a measurement is seen to stop; this
     // only sweeps up after callers who never came back to read their results.
     const inflight = Object.fromEntries(
@@ -159,7 +161,10 @@ export class DailyBudget implements DurableObject {
   }
 
   private async reserve(credits: number): Promise<ReserveResult> {
-    const ledger = await this.ledger();
+    // One clock reading for both the ledger's day and the slot's timestamp:
+    // `release` derives the charged day from the slot, so they must agree.
+    const now = Date.now();
+    const ledger = await this.ledger(now);
     const limit = this.limit();
     const spent = await this.effectiveSpent(ledger);
 
@@ -181,20 +186,31 @@ export class DailyBudget implements DurableObject {
     const next: Ledger = {
       ...ledger,
       spent: ledger.spent + Math.max(credits, 0),
-      inflight: { ...ledger.inflight, [`t:${ticket}`]: Date.now() },
+      inflight: { ...ledger.inflight, [`t:${ticket}`]: now },
     };
     await this.state.storage.put("ledger", next);
     return { ok: true, ticket, retryAfterSec: 0, remaining: Math.max(0, limit - (spent + credits)), limit };
   }
 
-  /** Give the credits back when Atlas refused to create the measurement. */
+  /**
+   * Give the credits back when Atlas refused to create the measurement.
+   *
+   * Only to the day that was charged. Reserving at 23:59:59 and releasing at
+   * 00:00:01 used to subtract from the new day's ledger, erasing spend other
+   * callers had made there — the bug `RateLimiter` had already been fixed for.
+   * The slot records when it was reserved, so it names the day by itself; and
+   * because releasing deletes the slot, a repeated release returns nothing.
+   */
   private async release(credits: number, ticket: string | null, key: string | null): Promise<{ ok: true }> {
     const ledger = await this.ledger();
     const inflight = { ...ledger.inflight };
+    const reservedAt = ticket ? inflight[`t:${ticket}`] : undefined;
     if (ticket) delete inflight[`t:${ticket}`];
+    const refund =
+      reservedAt !== undefined && dayKey(reservedAt) === ledger.day ? Math.max(credits, 0) : 0;
     await this.state.storage.put("ledger", {
       ...ledger,
-      spent: Math.max(0, ledger.spent - Math.max(credits, 0)),
+      spent: Math.max(0, ledger.spent - refund),
       inflight,
     });
     // Do not leave anyone waiting on a claim that will never be fulfilled.
@@ -263,7 +279,34 @@ export class DailyBudget implements DurableObject {
     if (held && Date.now() - held < CLAIM_TTL_MS) return { pending: true };
 
     await this.state.storage.put(`claim:${key}`, Date.now());
+    if ((await this.state.storage.getAlarm()) === null) {
+      await this.state.storage.setAlarm(Date.now() + DEDUPE_SWEEP_MS);
+    }
     return { claimed: true };
+  }
+
+  /**
+   * Drop expired de-duplication records.
+   *
+   * `peek` deletes an expired entry only when the same question is asked again,
+   * and most never are, so without this every distinct request left a row
+   * behind for good. Armed by `claim`, which every create passes through, and
+   * re-armed only while something is left: an idle service has no alarm.
+   */
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    const done = await this.state.storage.list<{ id: number; at: number }>({ prefix: "done:" });
+    const claims = await this.state.storage.list<number>({ prefix: "claim:" });
+    const expired = [
+      ...[...done].filter(([, v]) => now - v.at > DEDUPE_WINDOW_SEC * 1000).map(([k]) => k),
+      ...[...claims].filter(([, at]) => now - at > CLAIM_TTL_MS).map(([k]) => k),
+    ];
+    for (let i = 0; i < expired.length; i += DELETE_BATCH) {
+      await this.state.storage.delete(expired.slice(i, i + DELETE_BATCH));
+    }
+    if (expired.length < done.size + claims.size) {
+      await this.state.storage.setAlarm(now + DEDUPE_SWEEP_MS);
+    }
   }
 
   private async peek(key: string): Promise<{ measurementId?: number }> {

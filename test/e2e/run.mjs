@@ -71,8 +71,17 @@ const hops = (n) =>
  * tick is a real re-render — the thing under test. A fixture that returned a
  * finished measurement would render once and prove nothing.
  */
-const counters = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+const counters = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
 const stub = {
+  // Ended without answers, and not by stopping.
+  6: () => {
+    counters[6]++;
+    return {
+      measurementId: 6, type: "ping", target: "example.com", status: "Failed", finished: true,
+      totalRequested: 1, totalResponded: 0,
+      groups: [{ key: "cn-4134", label: "中国 · 电信", requested: 1, responded: 0, summary: {}, probes: [] }],
+    };
+  },
   1: () => ({
     measurementId: 1, type: "traceroute", target: "example.com", queryType: null,
     status: "Ongoing", totalRequested: 9, totalResponded: ++counters[1],
@@ -355,6 +364,24 @@ async function doesNotLeakAcrossRuns(browser, base) {
   });
 }
 
+/** A measurement that failed is over: say so, and stop asking Atlas about it. */
+async function stopsOnFailure(browser, base) {
+  const name = "失败的测量不再轮询";
+  const page = await browser.newPage();
+  await stubRoutes(page);
+  await page.goto(`${base}/?m=6`);
+  await page.locator(".fill").waitFor({ timeout: 30000 });
+  const text = (await page.locator(".fill").innerText()).trim();
+  await page.waitForTimeout(5000); // the first poll would land at 3s, or 4.8s backed off
+  await page.close();
+  results.push({
+    name,
+    simple: true,
+    ok: counters[6] === 1 && text.includes("测量失败"),
+    detail: `请求 ${counters[6]} 次 · ${text}`,
+  });
+}
+
 /**
  * One disclosure the reader opened must reopen exactly one.
  *
@@ -471,6 +498,7 @@ if (live) {
   await doesNotLeakAcrossRuns(browser, base);
   await reopensExactlyOne(browser, base);
   await restoresCompetingSets(browser, base);
+  await stopsOnFailure(browser, base);
 }
 
 await browser.close();

@@ -62,7 +62,7 @@ http 20、ntp 20、traceroute 30)。匿名调用记在平台账号上,有全局�
 {
   "measurementId": 205688400,
   "type": "dns", "target": "r2wind.cn", "queryType": "A",
-  "status": "Stopped",
+  "status": "Stopped", "finished": true,
   "totalRequested": 18, "totalResponded": 17,
   "groups": [{
     "key": "cn-4134", "label": "中国 · 电信",
@@ -74,6 +74,9 @@ http 20、ntp 20、traceroute 30)。匿名调用记在平台账号上,有全局�
   }]
 }
 ```
+
+轮询时看 `finished`,不要比较 `status`:测量还可能以 `Forced to Stop`、
+`No suitable probes`、`Failed`、`Scheduling denied` 结束,这些同样不会再有新结果。
 
 **测量 id 就是永久链接。** 结果、探针选择、测量元数据全部在 Atlas 侧公开可读,不需要
 任何 Key,所以 `/m/<id>` 对任何人都能渲染——包括用调用方自己的 Key 创建的测量。

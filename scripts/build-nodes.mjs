@@ -11,6 +11,7 @@
  * offline never breaks a measurement — it only under-fills it, which the API
  * reports honestly as requested-vs-responded.
  */
+import { cleanHolder } from "../src/holder-name.ts";
 import { groupProbes } from "../src/probe-grouping.ts";
 
 const ATLAS = "https://atlas.ripe.net/api/v2";
@@ -152,31 +153,6 @@ const continentOf = (cc) => {
   for (const [k, v] of Object.entries(CONTINENT)) if (v.split(" ").includes(cc)) return k;
   return "??";
 };
-
-/** "CHINANET-BACKBONE - No.31" → "CHINANET-BACKBONE"; "X - Acme Telecom Ltd" → "Acme Telecom". */
-function cleanHolder(raw) {
-  const first = raw.split(",")[0].trim().replace(/^AS\d+\s*[-–]?\s*/i, "");
-  const dash = first.indexOf(" - ");
-  let name = first;
-  if (dash > 0) {
-    const tail = first.slice(dash + 3).trim();
-    // The tail is usually the human name, but sometimes it is junk like "No.31".
-    name = tail.length >= 5 && !/^No\.|^\d/.test(tail) ? tail : first.slice(0, dash);
-  }
-  // Registry handles like "ASN-IBSNAZ Telecom Italia" or "AS-MEGALINE-KG Mega-Line"
-  // prefix the real name; drop them when something readable follows.
-  name = name.replace(/^(AS[N]?-[A-Z0-9-]+|[A-Z0-9]{4,}-[A-Z0-9-]+)\s+(?=[A-Za-z])/, "");
-  // "KPN KPN B.V." and friends: drop an immediately repeated word.
-  name = name.replace(/\b(\w+)(\s+\1\b)+/gi, "$1");
-  name = name.replace(/\s+(Ltd|Limited|Inc|Inc\.|LLC|S\.A\.|SA|GmbH|B\.V\.|BV|Co\.?|Corp\.?|Company|PLC|AG|AB|AS|SAS|SRL|Pty|Pte)\.?$/gi, "").trim();
-  if (name.length > 26) {
-    name = name.slice(0, 25).trimEnd();
-    const open = name.lastIndexOf("(");
-    if (open > 0 && !name.includes(")", open)) name = name.slice(0, open).trimEnd();
-    name += "…";
-  }
-  return name;
-}
 
 /**
  * Named selections, declared as intent (which countries) and resolved against

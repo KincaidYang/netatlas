@@ -57,6 +57,17 @@ const certainly = <E extends object>(e: E, no: boolean): E =>
 export const noMeasurementCreated = (e: unknown): boolean =>
   typeof e === "object" && e !== null && (e as Record<symbol, unknown>)[NO_MEASUREMENT] === true;
 
+/**
+ * Whether Atlas is done with a measurement, however it ended.
+ *
+ * 4 Stopped · 5 Forced to Stop · 6 No suitable probes · 7 Failed · 8 Scheduling
+ * denied; below 4 it is specified, scheduled or ongoing. Decided here and sent
+ * to the console as `finished`, because comparing the name with "Stopped" in
+ * three places left the other four endings polling for five minutes and
+ * holding an in-flight slot until its TTL.
+ */
+export const isFinished = (status: AtlasMeasurement["status"]): boolean => (status?.id ?? 0) >= 4;
+
 export class AtlasClient {
   constructor(private readonly apiKey?: string) {}
 
@@ -172,13 +183,27 @@ export class AtlasClient {
     return data.results ?? [];
   }
 
-  /** Live anchors only — the list is full of decommissioned ones. */
+  /**
+   * Live anchors only — the list is full of decommissioned ones.
+   *
+   * Every page of them. This read one page of 500 while Atlas listed 1,872, so
+   * it offered 305 of the 1,135 usable targets and looked complete doing it.
+   * A page that fails throws rather than returning a shorter list, for the
+   * same reason.
+   */
   async getAnchors(): Promise<AtlasAnchor[]> {
-    const data = await this.get<{ results?: AtlasAnchor[] }>(
-      "/anchors/?page_size=500&fields=id,fqdn,city,country,ip_v4,ip_v6,is_disabled",
-      {},
-    );
-    return (data.results ?? []).filter((a) => !a.is_disabled);
+    const PAGE = 500;
+    const page = (n: number) =>
+      this.get<{ count?: number; results?: AtlasAnchor[] }>(
+        `/anchors/?page_size=${PAGE}&page=${n}&fields=id,fqdn,city,country,ip_v4,ip_v6,is_disabled`,
+      );
+    const first = await page(1);
+    const pages = Math.ceil((first.count ?? 0) / PAGE);
+    const rest = await Promise.all(Array.from({ length: Math.max(0, pages - 1) }, (_, i) => page(i + 2)));
+    // Keyed by id: an anchor added between two reads shifts the pages, and the
+    // one on the boundary would otherwise be listed twice.
+    const byId = new Map([first, ...rest].flatMap((p) => p.results ?? []).map((a) => [a.id, a]));
+    return [...byId.values()].filter((a) => !a.is_disabled);
   }
 
   getCredits(): Promise<AtlasCredits> {
