@@ -12,6 +12,13 @@ const ATLAS_BASE = "https://atlas.ripe.net/api/v2";
 
 /** Waits before each retry of a failed read; the length is the retry count. */
 const READ_RETRY_MS = [250, 750];
+/**
+ * How long each attempt may take to start answering. Healthy reads begin within
+ * two seconds; a stuck one holds the line for eleven and then says 500, so
+ * waiting it out three times took over thirty. The last attempt is patient,
+ * because some of those slow answers are good ones.
+ */
+const READ_TIMEOUT_MS = [4000, 4000, 12000];
 
 /** One entry of the Atlas `probes[]` selection array. */
 export interface ProbeSelectionGroup {
@@ -96,12 +103,22 @@ export class AtlasClient {
   private async read(path: string): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
       const last = attempt >= READ_RETRY_MS.length;
+      // Covers the wait for headers only. A long result list takes seconds to
+      // download while plainly making progress, and must not be cut off.
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), READ_TIMEOUT_MS[attempt]);
       try {
-        const res = await fetch(`${ATLAS_BASE}${path}`, { headers: this.headers() });
+        const res = await fetch(`${ATLAS_BASE}${path}`, { headers: this.headers(), signal: abort.signal });
         if (res.status < 500 || last) return res;
         await res.body?.cancel();
-      } catch (err) {
-        if (last) throw err;
+      } catch {
+        if (last) {
+          throw new HTTPException(504, {
+            message: `atlas GET ${path} ${abort.signal.aborted ? "timed out" : "could not be reached"}`,
+          });
+        }
+      } finally {
+        clearTimeout(timer);
       }
       await new Promise<void>((r) => setTimeout(r, READ_RETRY_MS[attempt]));
     }
